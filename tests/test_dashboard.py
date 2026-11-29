@@ -146,7 +146,26 @@ class DashboardTests(unittest.TestCase):
         self.assertTrue(0 < sum(explained) <= 100)
         figure, note = dashboard.pca_figure(frame.iloc[:10])
         np.testing.assert_allclose(figure.data[0].x, scores.loc[frame.index[:10], 'PC1'])
+        self.assertEqual(len(figure.data), 4)
+        self.assertEqual(len({trace.marker.color for trace in figure.data}), 4)
+        for trace, (group, (label, color, color_name)) in zip(figure.data, dashboard.PCA_GROUPS.items()):
+            group_scores, variance, inputs = dashboard.pca_model(group)
+            self.assertEqual(inputs, [group, 'population', 'income', 'rent'])
+            np.testing.assert_allclose(trace.x, group_scores.loc[frame.index[:10], 'PC1'])
+            self.assertIn(color_name + ':', note)
+            self.assertTrue(np.isfinite(variance).all())
         self.assertEqual(len(dashboard.update_pca([], True)[0].layout.annotations), 1)
+
+    def test_slider_centers_single_values_and_keeps_extremes_visible(self):
+        frame = dashboard.LIBRARIES.iloc[:3].copy()
+        frame['books'] = 100
+        for values in [[100, 100, 100], [0, 0, 0], [0, 50, 10000]]:
+            frame['loans'] = values
+            figure, _, _ = dashboard.slider_figure(frame, 0, 'exact', 'loans')
+            low, high = figure.layout.yaxis.range
+            self.assertLess(low, min(values))
+            self.assertGreater(high, max(values))
+            self.assertAlmostEqual((low + high) / 2, (min(values) + max(values)) / 2)
 
     def test_actual_dataset_has_unique_library_ids(self):
         self.assertEqual(len(dashboard.LIBRARIES), 5232)

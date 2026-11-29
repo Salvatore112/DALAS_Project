@@ -8,6 +8,7 @@ import dash_ag_grid as dag
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 
 from dashboard_data import (
     BANDS, LABELS, collection_summary, correlation_summary, export_frame,
@@ -276,18 +277,28 @@ def slider_figure(frame, index, mode, metric):
     figure_base(fig, 350)
     fig.update_layout(showlegend=False)
     fig.update_xaxes(title='Books', rangemode='tozero')
-    fig.update_yaxes(title=LABELS[metric], rangemode='tozero')
+    low, high = float(pairs[metric].min()), float(pairs[metric].max())
+    padding = max((high - low) * .15, abs(high) * .05, 1)
+    fig.update_yaxes(title=LABELS[metric], range=[low - padding, high + padding])
     if mode == 'exact':
         padding = max(count * .05, 1)
         fig.update_xaxes(range=[max(0, count - padding), count + padding])
     note += f' · {pairs.income.isna().sum():,} grey points: income unmatched · {pairs.population.isna().sum():,} population values missing (small markers)'
-    note += ' · Marker area follows population, with a minimum size for visibility; zero values are retained.'
+    note += ' · Marker area follows population, with a minimum size for visibility; zero values are retained. The y-axis fits the displayed values with padding; its bounds change with the selection.'
     return fig, label, note
 
 
-@lru_cache(maxsize=1)
-def pca_model():
-    columns = ['books', 'loans', 'borrowers', 'visits', 'seats', 'computers', 'population']
+PCA_GROUPS = {
+    'books': ('Books', '#17695b', 'Teal'),
+    'borrowers': ('Borrowers', '#8064a2', 'Purple'),
+    'loans': ('Loans', '#c17a20', 'Amber'),
+    'visits': ('Visits', '#327cba', 'Blue'),
+}
+
+
+@lru_cache(maxsize=4)
+def pca_model(group='books'):
+    columns = [group, 'population', 'income', 'rent']
     values = LIBRARIES[columns].dropna(how='all')
     logged = np.log1p(values)
     missing = logged.isna().sum(axis=1)
@@ -303,29 +314,38 @@ def pca_model():
 
 
 def pca_figure(frame):
-    scores, explained, columns = pca_model()
-    selected = frame.join(scores, how='inner')
-    if selected.empty:
-        return empty_figure('No libraries available for the projection.', 350), 'Broaden the filters to explore the projection.'
-    fig = go.Figure(go.Scattergl(
-        x=selected.PC1, y=selected.PC2, mode='markers',
-        marker={'size': 6, 'color': TEAL, 'opacity': .5},
-        customdata=selected[['id', 'name', 'city', 'imputed']].to_numpy(),
-        hovertemplate='<b>%{customdata[1]}</b><br>%{customdata[2]}<br>PC1: %{x:.2f}<br>PC2: %{y:.2f}<br>%{customdata[3]} imputed measures<extra></extra>',
-    ))
-    figure_base(fig, 350)
-    fig.update_xaxes(title=f'PC1 · {explained[0]:.1f}% of variance')
-    fig.update_yaxes(title=f'PC2 · {explained[1]:.1f}% of variance')
-    note = f'{len(selected):,} libraries · {int(selected.imputed.gt(0).sum()):,} with at least one imputed measure. '
-    note += 'Inputs: ' + ', '.join(LABELS[column].lower() for column in columns) + '. '
-    note += 'Counts use log(1 + value), missing entries use the full-sample transformed mean, and inputs are standardised. The model is fitted once on all libraries; filters select points without changing the axes. Imputation is used only in this optional PCA view.'
+    if frame.empty:
+        return empty_figure('No libraries available for the projection.', 650), 'Broaden the filters to explore the projection.'
+    fig = make_subplots(rows=2, cols=2, subplot_titles=[item[0] for item in PCA_GROUPS.values()],
+                        horizontal_spacing=.14, vertical_spacing=.22)
+    captions = []
+    for position, (group, (label, color, color_name)) in enumerate(PCA_GROUPS.items()):
+        scores, explained, columns = pca_model(group)
+        selected = frame.join(scores, how='inner')
+        row, col = position // 2 + 1, position % 2 + 1
+        fig.add_trace(go.Scattergl(
+            x=selected.PC1, y=selected.PC2, mode='markers', name=label,
+            marker={'size': 6, 'color': color, 'opacity': .5},
+            customdata=selected[['id', 'name', 'city', 'imputed']].to_numpy(),
+            hovertemplate='<b>%{customdata[1]}</b><br>%{customdata[2]}<br>' + label
+                          + ' PCA<br>PC1: %{x:.2f}<br>PC2: %{y:.2f}<br>%{customdata[3]} imputed measures<extra></extra>',
+        ), row=row, col=col)
+        fig.update_xaxes(title=f'PC1 · {explained[0]:.1f}% of variance', row=row, col=col)
+        fig.update_yaxes(title=f'PC2 · {explained[1]:.1f}% of variance', row=row, col=col)
+        captions.append(f'{color_name}: {label.lower()} PCA (' + ', '.join(LABELS[c].lower() for c in columns)
+                        + f'); {len(selected):,} libraries, {int(selected.imputed.gt(0).sum()):,} with imputation.')
+    figure_base(fig, 650)
+    fig.update_layout(margin={'l': 65, 'r': 30, 't': 40, 'b': 75},
+                      legend={'orientation': 'h', 'y': -.14, 'x': 0})
+    note = ' '.join(captions) + ' Each point is a library. Each panel is a separately fitted PCA; coordinates across panels are not directly comparable. '
+    note += 'Inputs use log(1 + value), full-sample transformed-mean imputation, and standardisation. Models are fitted once on all libraries; filters select points without changing the models. Imputation is used only in this optional PCA view.'
     return fig, note
 
 
 def graph(graph_id, **kwargs):
     heights = {'library-map': 430, 'collection-chart': 310,
                'comparison-chart': 350, 'correlation-chart': 350,
-               'regional-chart': 360, 'coverage-chart': 360, 'slider-chart': 350, 'pca-chart': 350}
+               'regional-chart': 360, 'coverage-chart': 360, 'slider-chart': 350, 'pca-chart': 650}
     return dcc.Graph(id=graph_id, config=GRAPH_CONFIG, responsive=True,
                      style={'height': heights[graph_id], 'width': '100%'}, **kwargs)
 
@@ -483,7 +503,7 @@ app.layout = html.Div([
                 ], className='panel'),
                 html.Details([
                     html.Summary('08 / Multivariable exploration — PCA', id='pca-toggle', n_clicks=0),
-                    html.P('The original two-component projection is available here as an optional exploratory view. It summarises patterns across library resources and activity; it does not identify clusters or explain reading habits.', className='chart-note'),
+                    html.P('Separate PCA views for books, borrowers, loans, and visits, each combined with commune population, income, and rent. Colors identify the models; each panel has its own component axes.', className='chart-note'),
                     graph('pca-chart'), html.P(id='pca-note', className='chart-note'),
                 ], id='pca-panel', open=False, className='methods'),
             ], id='collection-explorer'),
